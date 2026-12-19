@@ -1,66 +1,82 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Audio } from 'expo-av';
+import { createAudioPlayer } from 'expo-audio';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Image, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import ObjectiveCard from './src/ObjectiveCard';
+import SettingsScreen, { DEFAULT_SETTINGS } from './src/SettingsScreen';
+import {
+  COLORS,
+  GLYPH_COOLDOWN,
+  GLYPH_STYLE,
+  OBJECTIVES,
+  ROSHAN_MAX_RESPAWN,
+  ROSHAN_MIN_RESPAWN,
+  ROSHAN_STYLE,
+  SOUND_OBJECTIVES,
+  TORMENTOR_COOLDOWN,
+  TORMENTOR_FIRST_SPAWN,
+  TORMENTOR_STYLE,
+  formatTime,
+  getDynamicColor,
+  getObjectiveState,
+  isSpawnMoment,
+} from './src/objectives';
 
-const ASSETS = {
+const PREPARATION_TIME = -90;
+const TICK_MS = 250;
+const BLINK_FRAME_MS = 50;
+const SETTINGS_KEY = '@settings';
+const TIMER_ROWS = [
+  { start: 0, end: 2, size: 'two' },
+  { start: 2, end: 4, size: 'two' },
+  { start: 4, end: 7, size: 'three' },
+];
 
-  /*images*/
-  bountyRune: require('./assets/Images/74px-rune_bounty_abilityicon_dota2_wikiasset.png'),
-  waterRune: require('./assets/Images/74px-rune_water_abilityicon_dota2_wikiasset.png'),
-  powerUpRuneHaste: require('./assets/Images/74px-rune_haste_abilityicon_dota2_gameasset.png'),
-  glyphOfFortification: require('./assets/Images/74px-glyph_of_fortification_abilityicon_dota2_gameasset.png'),
-  roshan: require('./assets/Images/150px-roshan_model.png'),
-  tormentor: require('./assets/Images/150px-tormentor_radiant_model.png'),
-  healingLotus: require('./assets/Images/86px-healing_lotus_eat_lotus_abilityicon_dota2_wikiasset.png'),
-  shrineOfWisdom: require('./assets/Images/86px-shrine_of_wisdom_experience_fountain_abilityicon_dota2_wikiasset.png'),
-  /*GIF*/
-  powerUpRunesGif: require('./assets/GIF/dota2PowerUpRuneGif.gif'),
-  /*sounds*/
-  bountyRuneTimerExpiredSound: require('./assets/Sounds/Items_rune_bounty.mp3'), // Dosya isimlerin neyse ona göre düzelt
-  waterRuneTimerExpiredSound: require('./assets/Sounds/Items_rune_water.mp3'),
-  powerUpRuneTimerExpiredSound: require('./assets/Sounds/Items_rune_regen.mp3'),
-  shrineOfWisdomTimerExpiredSound: require('./assets/Sounds/Items_shrineOfWisdom_Activate_Sound.mp3'),
-  roshanTimerExpiredSound: require('./assets/Sounds/Misc_rosh_death.mp3'),
-
-};
+const countdownRank = (card) =>
+  card.remaining === null || card.remaining === undefined ? Infinity : Math.ceil(card.remaining);
 
 export default function App() {
   const [currentScreen, setCurrentScreen] = useState('menu');
-  const [gameTime, setGameTime] = useState(-90);
+  const [gameTime, setGameTime] = useState(PREPARATION_TIME);
   const [isTimerRunning, setIsTimerRunning] = useState(false);
-  const [tormentorLastUsed, setTormentorLastUsed] = useState(null);
-
   const [isEditModalVisible, setEditModalVisible] = useState(false);
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [glyphLastUsed, setGlyphLastUsed] = useState(null);
+  const [tormentorLastUsed, setTormentorLastUsed] = useState(null);
+  const [roshanDiedAt, setRoshanDiedAt] = useState(null);
 
   const appState = useRef(AppState.currentState);
   const startTimeRef = useRef(null);
-  const baseTimeRef = useRef(-90);
+  const baseTimeRef = useRef(PREPARATION_TIME);
+  const lastProcessedRef = useRef(null);
 
-  // --- 1. ZAMAN GÜNCELLEME MANTIĞI ---
+  // --- 1. TIME ---
+  const [clockSeconds, setClockSeconds] = useState(PREPARATION_TIME);
+
+  // Reads the wall clock into state: whole seconds for game logic, fractional for blinking.
   const updateTime = () => {
     if (startTimeRef.current !== null) {
-      const now = Date.now();
-      // Tam olarak kaç saniye geçtiğini hesapla
-      const elapsedSeconds = Math.floor((now - startTimeRef.current) / 1000);
-
-      // Ana süreyi güncelle (Taban süre + geçen süre)
-      setGameTime(baseTimeRef.current + elapsedSeconds);
+      const elapsed = (Date.now() - startTimeRef.current) / 1000;
+      setGameTime(baseTimeRef.current + Math.floor(elapsed));
+      setClockSeconds(baseTimeRef.current + elapsed);
     }
   };
 
+  const preciseTime = isTimerRunning ? Math.max(clockSeconds, gameTime) : gameTime;
 
-  const [glyphLastUsed, setGlyphLastUsed] = useState(null);
-
-
-  // --- 2. VERİ YÜKLEME (STORAGE) ---
+  // --- 2. STORAGE ---
   useEffect(() => {
     const loadData = async () => {
       try {
         const savedStartTime = await AsyncStorage.getItem('@start_time');
         const savedBaseTime = await AsyncStorage.getItem('@base_time');
         const savedIsRunning = await AsyncStorage.getItem('@is_running');
+        const savedSettings = await AsyncStorage.getItem(SETTINGS_KEY);
+
+        if (savedSettings) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) });
 
         if (savedIsRunning === 'true' && savedStartTime) {
           startTimeRef.current = parseInt(savedStartTime);
@@ -72,57 +88,171 @@ export default function App() {
           baseTimeRef.current = bTime;
           setGameTime(bTime);
         }
-      } catch (e) { console.error("Load Error", e); }
+      } catch (e) { console.error('Load Error', e); }
     };
-
-
-    
     loadData();
   }, []);
 
-  const lastPlayedSecondRef = useRef(null);
+  const changeSettings = (patch) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  };
+
+  // --- 3. SOUND & HAPTICS ---
+  const playSound = async (soundAsset) => {
+    if (!settings.soundOn || settings.volume <= 0) return;
+    try {
+      const player = createAudioPlayer(soundAsset);
+      player.volume = settings.volume / 100;
+      const subscription = player.addListener('playbackStatusUpdate', (status) => {
+        if (status.didJustFinish) {
+          subscription.remove();
+          player.remove();
+        }
+      });
+      player.play();
+    } catch (error) {
+      console.log('An error occurred while playing the sound effect', error);
+    }
+  };
+
+  const vibrate = (type) => {
+    if (!settings.vibrationOn) return;
+    if (type === 'tick') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    else Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
+  // --- 4. COOLDOWN HELPERS ---
+  const getRoshanState = (t) => {
+    if (roshanDiedAt === null) return { phase: 'alive', remaining: null };
+    const minTime = roshanDiedAt + ROSHAN_MIN_RESPAWN;
+    const maxTime = roshanDiedAt + ROSHAN_MAX_RESPAWN;
+    if (t < minTime) return { phase: 'dead', remaining: minTime - t };
+    if (t < maxTime) return { phase: 'window', remaining: maxTime - t };
+    return { phase: 'alive', remaining: null };
+  };
+
+  const getCooldownState = (lastUsed, cooldown, t) => {
+    if (lastUsed === null) return { remaining: null, ready: true };
+    const remaining = cooldown - (t - lastUsed);
+    if (remaining <= 0) return { remaining: null, ready: true };
+    return { remaining, ready: false };
+  };
+
+  // --- 5. CARDS (single source of truth for rendering and events) ---
+  const buildCards = (t, displayT) => {
+    const runeDef = displayT < 240 ? OBJECTIVES.water : OBJECTIVES.power;
+    const cyclic = (def) => {
+      const shown = getObjectiveState(def, displayT);
+      const live = getObjectiveState(def, t);
+      return {
+        key: def.key, title: def.title, image: def.image, color: def.color,
+        text: formatTime(shown.remaining), remaining: live.remaining, flash: live.flash && t >= 0,
+        spawnNow: isSpawnMoment(def, displayT),
+      };
+    };
+
+    const roshanShown = getRoshanState(displayT);
+    const roshanLive = getRoshanState(t);
+    const roshan = {
+      key: 'roshan', ...ROSHAN_STYLE,
+      text: roshanShown.phase === 'alive' ? (roshanDiedAt === null ? 'Click' : 'Alive') : formatTime(roshanShown.remaining),
+      valueColor: roshanShown.phase === 'window' ? '#F6AD55' : roshanShown.phase === 'dead' ? '#FC8181' : 'white',
+      remaining: roshanLive.remaining,
+      spawnNow: roshanDiedAt !== null && displayT === roshanDiedAt + ROSHAN_MIN_RESPAWN,
+      onPress: () => { if (gameTime >= 0 && roshanShown.phase === 'alive') setRoshanDiedAt(gameTime); },
+      onLongPress: () => setRoshanDiedAt(null),
+    };
+
+    const tormentorLocked = displayT < TORMENTOR_FIRST_SPAWN;
+    const tormentorShown = getCooldownState(tormentorLastUsed, TORMENTOR_COOLDOWN, displayT);
+    const tormentorLive = getCooldownState(tormentorLastUsed, TORMENTOR_COOLDOWN, t);
+    const tormentor = {
+      key: 'tormentor', ...TORMENTOR_STYLE,
+      text: tormentorLocked ? '20:00' : tormentorShown.ready ? 'Ready' : formatTime(tormentorShown.remaining),
+      valueColor: tormentorLocked ? COLORS.muted : tormentorShown.ready ? COLORS.ready : getDynamicColor(tormentorShown.remaining, TORMENTOR_COOLDOWN),
+      dimmed: tormentorLocked,
+      remaining: tormentorLocked ? (t >= 0 ? TORMENTOR_FIRST_SPAWN - t : null) : tormentorLive.remaining,
+      spawnNow: displayT === TORMENTOR_FIRST_SPAWN || (tormentorLastUsed !== null && displayT === tormentorLastUsed + TORMENTOR_COOLDOWN),
+      onPress: tormentorLocked ? undefined : () => setTormentorLastUsed(gameTime),
+    };
+
+    const glyphShown = getCooldownState(glyphLastUsed, GLYPH_COOLDOWN, displayT);
+    const glyphLive = getCooldownState(glyphLastUsed, GLYPH_COOLDOWN, t);
+    const glyph = {
+      key: 'glyph', ...GLYPH_STYLE,
+      text: glyphShown.ready ? 'Ready' : formatTime(glyphShown.remaining),
+      valueColor: glyphShown.ready ? COLORS.ready : getDynamicColor(glyphShown.remaining, GLYPH_COOLDOWN),
+      remaining: glyphLive.remaining,
+      spawnNow: glyphLastUsed !== null && displayT === glyphLastUsed + GLYPH_COOLDOWN,
+      onPress: () => setGlyphLastUsed(gameTime),
+    };
+
+    return {
+      runeRow: [cyclic(OBJECTIVES.bounty), cyclic(runeDef)],
+      lotusRow: [cyclic(OBJECTIVES.lotus), cyclic(OBJECTIVES.wisdom)],
+      bottomRow: [roshan, tormentor, glyph],
+    };
+  };
+
+  const cards = buildCards(preciseTime, gameTime);
+  const allCards = [...cards.runeRow, ...cards.lotusRow, ...cards.bottomRow];
+  const isWarning = allCards.some((c) => c.remaining !== null && c.remaining !== undefined && c.remaining <= settings.warnSeconds + 1 && c.remaining > 0);
+
+  // Static: fixed layout. Dynamic: soonest objective first; cards with no
+  // running countdown (ready / alive) keep their static order at the end.
+  const orderedCards =
+    settings.timerOrder === 'dynamic'
+      ? [...allCards].sort((a, b) => countdownRank(a) - countdownRank(b))
+      : allCards;
+
+  // --- 6. EVENTS (sounds, haptics) once per game second ---
+  const processSecond = (s) => {
+    for (const def of SOUND_OBJECTIVES) {
+      if (isSpawnMoment(def, s)) playSound(def.sound);
+    }
+    const roshanMin = roshanDiedAt !== null && s === roshanDiedAt + ROSHAN_MIN_RESPAWN;
+    if (roshanMin) playSound(ROSHAN_STYLE.sound);
+
+    const snapshot = buildCards(s, s);
+    const all = [...snapshot.runeRow, ...snapshot.lotusRow, ...snapshot.bottomRow];
+    if (all.some((c) => c.spawnNow)) {
+      vibrate('spawn');
+    } else if (all.some((c) => c.remaining !== null && c.remaining !== undefined && c.remaining >= 1 && c.remaining <= settings.warnSeconds)) {
+      vibrate('tick');
+    }
+  };
 
   useEffect(() => {
-    // Saniye değişmediyse veya zamanlayıcı duruyorsa işlem yapma
-    if (!isTimerRunning || lastPlayedSecondRef.current === gameTime) return;
-
-    // --- TAM ZAMANINDA (00:00) ÇALMA KURALLARI ---
-
-    // 1. BOUNTY RÜNÜ (Her 4 dakikada bir: 0, 240, 480...)
-    if (gameTime >= 0 && gameTime % 240 === 0) {
-      playSound(ASSETS.bountyRuneTimerExpiredSound);
+    if (!isTimerRunning) {
+      lastProcessedRef.current = gameTime;
+      return;
     }
-
-    // 2. WATER RÜNÜ (Sadece 2. ve 4. dakikada: 120, 240)
-    if (gameTime === 120 || gameTime === 240) {
-      playSound(ASSETS.waterRuneTimerExpiredSound); // Water için özel sesin varsa onu koyabilirsin
-    }
-
-    // 3. POWER UP RÜNÜ (6. dakikadan itibaren her 2 dakikada bir)
-    if (gameTime >= 360 && gameTime % 120 === 0) {
-      playSound(ASSETS.powerUpRuneTimerExpiredSound);
-    }
-
-    // 4. WISDOM RÜNÜ (7. dakikadan itibaren her 7 dakikada bir)
-    if (gameTime > 0 && gameTime % 420 === 0) {
-      playSound(ASSETS.shrineOfWisdomTimerExpiredSound);
-    }
-
-    lastPlayedSecondRef.current = gameTime;
+    const last = lastProcessedRef.current;
+    if (last === gameTime) return;
+    lastProcessedRef.current = gameTime;
+    // Catch up on at most one skipped second (e.g. after a short stall).
+    const from = last !== null && gameTime > last && gameTime - last <= 2 ? last + 1 : gameTime;
+    for (let s = from; s <= gameTime; s++) processSecond(s);
   }, [gameTime, isTimerRunning]);
 
-  // --- 3. TIMER DÖNGÜSÜ ---
+  // --- 7. LOOPS ---
   useEffect(() => {
-    let interval;
-    if (isTimerRunning) {
-      interval = setInterval(updateTime, 1000);
-    }
+    if (!isTimerRunning) return;
+    const interval = setInterval(updateTime, TICK_MS);
     return () => clearInterval(interval);
   }, [isTimerRunning]);
 
-  // --- 4. ARKA PLAN SENKRONİZASYONU ---
+  // Fast redraw loop, only while something is blinking.
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', nextAppState => {
+    if (!(isTimerRunning && isWarning)) return;
+    const interval = setInterval(() => updateTime(), BLINK_FRAME_MS);
+    return () => clearInterval(interval);
+  }, [isTimerRunning, isWarning]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextAppState) => {
       if (appState.current.match(/inactive|background/) && nextAppState === 'active') {
         if (isTimerRunning) updateTime();
       }
@@ -131,6 +261,13 @@ export default function App() {
     return () => subscription.remove();
   }, [isTimerRunning]);
 
+  useEffect(() => {
+    if (isTimerRunning && settings.keepAwake) activateKeepAwakeAsync('dota2-timer');
+    else deactivateKeepAwake('dota2-timer');
+    return () => { deactivateKeepAwake('dota2-timer'); };
+  }, [isTimerRunning, settings.keepAwake]);
+
+  // --- 8. CONTROLS ---
   const toggleTimer = async () => {
     const newStatus = !isTimerRunning;
     if (newStatus) {
@@ -147,170 +284,53 @@ export default function App() {
     }
     setIsTimerRunning(newStatus);
   };
+
   const resetTimer = async () => {
     setIsTimerRunning(false);
-    const initialTime = -90;
-    setGameTime(initialTime);
-    baseTimeRef.current = initialTime;
+    setGameTime(PREPARATION_TIME);
+    baseTimeRef.current = PREPARATION_TIME;
     startTimeRef.current = null;
+    setGlyphLastUsed(null);
+    setTormentorLastUsed(null);
+    setRoshanDiedAt(null);
 
-    // Hafızayı temizle
     await AsyncStorage.setItem('@is_running', 'false');
-    await AsyncStorage.setItem('@base_time', initialTime.toString());
+    await AsyncStorage.setItem('@base_time', PREPARATION_TIME.toString());
     await AsyncStorage.removeItem('@start_time');
-
-    setEditModalVisible(false); // Pencereyi kapat
+    setEditModalVisible(false);
   };
 
   const adjustMinutes = (amount) => {
     if (isTimerRunning) {
-      // --- OYUN AKARKEN (START) ---
-      // Zaman çizgisini (startTimeRef) kaydırıyoruz. 
-      // Bu işlem saniyenin akışını bozmaz, sadece 'başlangıç noktasını' iter.
-      startTimeRef.current -= (amount * 1000);
-
-      // Ekranda değişikliği anında (milisaniye beklemeden) görmek için
+      // Shift the start point; the second-by-second flow is untouched.
+      startTimeRef.current -= amount * 1000;
       updateTime();
     } else {
-      // --- OYUN DURURKEN (PAUSE) ---
-      // Sadece taban süreyi (baseTime) güncelliyoruz.
       const newBase = baseTimeRef.current + amount;
       baseTimeRef.current = newBase;
       setGameTime(newBase);
-
-      // Hafızaya kaydet
       AsyncStorage.setItem('@base_time', newBase.toString());
     }
   };
 
-  const triggerGlyph = () => {
-    // Eğer zaten sayaç dönüyorsa tekrar basılmasını engelleyebilirsin 
-    // ya da her basışta 5 dakikayı sıfırlayabilirsin.
-    setGlyphLastUsed(gameTime);
-
-    // İstersen buraya Glyph basıldığına dair kısa bir ses de ekleyebilirsin:
-    // playSound(ASSETS.glyphSound); 
-  };
-
-  const getGlyphInfo = () => {
-    const cooldown = 300;
-    if (glyphLastUsed === null) return { text: "Ready", color: "#48BB78" };
-
-    const elapsed = gameTime - glyphLastUsed;
-    const remaining = cooldown - elapsed;
-
-    if (remaining <= 0) return { text: "Ready", color: "#48BB78" };
-
-    return {
-      text: formatTime(remaining),
-      color: getDynamicColor(remaining, cooldown)
-    };
-  };
-
-  const triggerTormentor = () => {
-    // Sadece 20. dakikadan (1200 saniye) sonra basılabilir
-    if (gameTime >= 1200) {
-      setTormentorLastUsed(gameTime);
-    }
-  };
-
-  const getTormentorInfo = () => {
-    if (gameTime < 1200) return { text: "20:00", color: "#8A92A6", isLocked: true };
-
-    const cooldown = 600;
-    if (tormentorLastUsed === null) return { text: "Ready", color: "#48BB78", isLocked: false };
-
-    const elapsed = gameTime - tormentorLastUsed;
-    const remaining = cooldown - elapsed;
-
-    if (remaining <= 0) return { text: "Ready", color: "#48BB78", isLocked: false };
-
-    return {
-      text: formatTime(remaining),
-      color: getDynamicColor(remaining, cooldown), // 10 dakikaya göre renk ayarlar
-      isLocked: false
-    };
-  };
-
-  const formatTime = (totalSeconds) => {
-    // Eğer süre -0.9 ile 0 arasındaysa ekranda -0:00 görünmemesi için 
-    // totalSeconds === 0 kontrolü yapabilirsin ama abs yeterli olacaktır.
-    const absoluteSeconds = Math.abs(totalSeconds);
-    const minutes = Math.floor(absoluteSeconds / 60);
-    const seconds = absoluteSeconds % 60;
-
-    // Sadece süre tam olarak 0'dan küçükse eksi işareti koy
-    const sign = totalSeconds < 0 ? "-" : "";
-    return `${sign}${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
-  };
-
-  const getDynamicColor = (remaining, total) => {
-    if (remaining <= 0) return "#48BB78"; // Tam bittiğinde saf Yeşil
-
-    // Yüzde kaç tamamlandı? (0 ile 1 arası)
-    // Süre azaldıkça (0'a yaklaştıkça) oran küçülür.
-    const ratio = remaining / total;
-
-    // Kırmızı (229, 62, 62) -> Yeşil (72, 187, 120) arası geçiş
-    const r = Math.floor(72 + (229 - 72) * ratio);
-    const g = Math.floor(187 + (62 - 187) * ratio);
-    const b = Math.floor(120 + (62 - 120) * ratio);
-
-    return `rgb(${r}, ${g}, ${b})`;
-  };
-
-
-  const playSound = async (soundAsset) => {
-    try {
-      const { sound } = await Audio.Sound.createAsync(soundAsset);
-      await sound.playAsync();
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.didJustFinish) sound.unloadAsync();
-      });
-    } catch (error) {
-      console.log("An error occurred while playing the sound effect", error);
-    }
-  };
-
-  // Rün Döngüleri
-  // --- DOTA 2 OBJECTIVE LOGIC ---
-  const calculateObjective = (cycle, firstSpawn, startsInPreGame = false) => {
-    // 1. HAZIRLIK EVRESİ (Oyun zamanı negatifken)
-    if (gameTime < 0) {
-      if (startsInPreGame) {
-        // Bounty: 00:00'a kadar olan süreyi geri sayar
-        return formatTime(Math.abs(gameTime));
-      } else {
-        // Diğerleri: İlk çıkış sürelerinde sabit bekler
-        return formatTime(firstSpawn);
-      }
-    }
-
-    // 2. OYUN BAŞLADI (Horn çaldı, gameTime >= 0)
-    if (gameTime < firstSpawn) {
-      return formatTime(firstSpawn - gameTime);
-    }
-
-    // 3. DÖNGÜSEL ÇIKIŞ
-    const timeSinceFirst = gameTime - firstSpawn;
-    const remaining = cycle - (timeSinceFirst % cycle);
-    return formatTime(remaining === 0 ? cycle : remaining);
-  };
-
-  // Rün Tanımlamaları
-  const getBountyRuneTime = () => calculateObjective(240, 0, true);
-  const getWaterRuneTime = () => {
-    if (gameTime >= 240) return "Done";
-    return calculateObjective(120, 120, false);
-  };
-  const getHealingLotusTime = () => calculateObjective(180, 180, false);
-  const getShrineOfWisdomTime = () => calculateObjective(420, 420, false);
-  const getPowerUpRuneTime = () => calculateObjective(120, 360, false);
-
-  const getRoshanTime = () => {
-
-    return "Click"; // İleride buna tıklandığında geri sayım ekleyeceğiz
-  };
+  // --- 9. SCREENS ---
+  const renderCard = (card, size) => (
+    <ObjectiveCard
+      key={card.key}
+      title={card.title}
+      image={card.image}
+      text={card.text}
+      valueColor={card.valueColor}
+      color={card.color}
+      remaining={card.remaining}
+      warnSeconds={settings.warnSeconds}
+      flash={card.flash}
+      dimmed={card.dimmed}
+      size={size}
+      onPress={card.onPress}
+      onLongPress={card.onLongPress}
+    />
+  );
 
   const menuContent = (
     <View style={styles.screenContainer}>
@@ -332,13 +352,11 @@ export default function App() {
         </View>
 
         <View style={styles.gridRow}>
-          <TouchableOpacity style={[styles.menuCard, styles.greyCard]}>
+          <TouchableOpacity style={[styles.menuCard, styles.greyCard]} onPress={() => setCurrentScreen('settings')}>
             <Ionicons name="settings-outline" size={34} color="white" />
             <Text style={styles.cardLabel}>Settings</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.menuCard, styles.orangeCard]}
-          onPress={() => setCurrentScreen('about')}
-          >
+          <TouchableOpacity style={[styles.menuCard, styles.orangeCard]} onPress={() => setCurrentScreen('about')}>
             <Ionicons name="information-circle-outline" size={38} color="white" />
             <Text style={styles.cardLabel}>About</Text>
           </TouchableOpacity>
@@ -346,13 +364,6 @@ export default function App() {
       </View>
     </View>
   );
-
-  const isWaterStage = gameTime < 240;
-  const dynamicRuneData = {
-    title: isWaterStage ? "Water Rune" : "Power Rune",
-    image: isWaterStage ? ASSETS.waterRune : ASSETS.powerUpRunesGif,
-    timer: isWaterStage ? getWaterRuneTime() : getPowerUpRuneTime()
-  };
 
   const timerContent = (
     <View style={styles.screenContainer}>
@@ -366,88 +377,20 @@ export default function App() {
           style={[styles.masterButton, isTimerRunning && styles.masterButtonActive]}
           onPress={toggleTimer}
           onLongPress={() => setEditModalVisible(true)}
-          delayLongPress={600} // 0.6 saniye basılı tutunca tetiklenir
+          delayLongPress={600}
         >
           <Text style={styles.masterTimeText}>{formatTime(gameTime)}</Text>
-          <Text style={styles.masterStatusText}>{isTimerRunning ? "PAUSE" : "START"}</Text>
+          <Text style={styles.masterStatusText}>{isTimerRunning ? 'PAUSE' : 'START'}</Text>
         </TouchableOpacity>
       </View>
-      {/* ROW 1 */}
+
       <ScrollView showsVerticalScrollIndicator={false}>
-        {/* ROW 1: Bounty ve Dinamik Rün (Water -> Power) */}
-        <View style={[styles.timerRow, styles.centerRow]}>
-
-          {/* Bounty Kartı */}
-          <View style={styles.subTimerCardTwo}>
-            <View style={styles.iconBox}>
-              <Image source={ASSETS.bountyRune} style={styles.buttonImage} />
-            </View>
-            <Text style={styles.subTimerTitle}>Bounty</Text>
-            <Text style={styles.subTimerValue}>{getBountyRuneTime()}</Text>
+        {TIMER_ROWS.map((row) => (
+          <View key={row.start} style={[styles.timerRow, row.size === 'two' && styles.centerRow]}>
+            {orderedCards.slice(row.start, row.end).map((c) => renderCard(c, row.size))}
           </View>
-
-          {/* Dinamik Kart: 4. dk'ya kadar Water, sonra Power Up */}
-          <View style={styles.subTimerCardTwo}>
-            <View style={styles.iconBox}>
-              <Image source={dynamicRuneData.image} style={styles.buttonImage} />
-            </View>
-            <Text style={styles.subTimerTitle}>{dynamicRuneData.title}</Text>
-            <Text style={styles.subTimerValue}>{dynamicRuneData.timer}</Text>
-          </View>
-
-        </View>
-        {/* ROW 2 */}
-        <View style={[styles.timerRow, styles.centerRow]}>
-          <View style={styles.subTimerCardTwo}>
-            <View style={styles.iconBox}><Image source={ASSETS.healingLotus} style={styles.buttonImage} /></View>
-            <Text style={styles.subTimerTitle}>Lotus</Text>
-            <Text style={styles.subTimerValue}>{getHealingLotusTime()}</Text>
-          </View>
-          <View style={styles.subTimerCardTwo}>
-            <View style={styles.iconBox}><Image source={ASSETS.shrineOfWisdom} style={styles.buttonImage} /></View>
-            <Text style={styles.subTimerTitle}>Wisdom</Text>
-            <Text style={styles.subTimerValue}>{getShrineOfWisdomTime()}</Text>
-          </View>
-        </View>
-        {/* ROW 3 */}
-        <View style={styles.timerRow}>
-          <View style={styles.subTimerCardThree}>
-            <View style={styles.iconBox}><Image source={ASSETS.roshan} style={styles.buttonImage} /></View>
-            <Text style={styles.subTimerTitle}>Roshan</Text>
-            <Text style={styles.subTimerValue}>Dead</Text>
-          </View>
-          <TouchableOpacity
-            style={[
-              styles.subTimerCardThree,
-              getTormentorInfo().isLocked && { opacity: 0.4 }
-            ]}
-            onPress={triggerTormentor}
-            disabled={getTormentorInfo().isLocked}
-          >
-            <View style={styles.iconBox}>
-              <Image source={ASSETS.tormentor} style={styles.buttonImage} />
-            </View>
-            <Text style={styles.subTimerTitle}>Tormentor</Text>
-            <Text style={[styles.subTimerValue, { color: getTormentorInfo().color }]}>
-              {getTormentorInfo().text}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.subTimerCardThree,
-              getGlyphInfo() !== "Ready" && { opacity: 0.6 } // Cooldown varken biraz soluk görünür
-            ]}
-            onPress={triggerGlyph}
-          >
-            <View style={styles.iconBox}>
-              <Image source={ASSETS.glyphOfFortification} style={styles.buttonImage} />
-            </View>
-            <Text style={styles.subTimerTitle}>Glyph</Text>
-            <Text style={[styles.subTimerValue, { color: getGlyphInfo().color }]}>
-              {getGlyphInfo().text}
-            </Text>
-          </TouchableOpacity>
-        </View>
+        ))}
+        <Text style={styles.hintText}>Roshan: tap when he dies, hold to clear</Text>
         <View style={{ height: 40 }} />
       </ScrollView>
     </View>
@@ -497,13 +440,15 @@ export default function App() {
     </View>
   );
 
-
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="light-content" />
       {currentScreen === 'menu' && menuContent}
       {currentScreen === 'timers' && timerContent}
       {currentScreen === 'about' && aboutContent}
+      {currentScreen === 'settings' && (
+        <SettingsScreen settings={settings} onChange={changeSettings} onBack={() => setCurrentScreen('menu')} />
+      )}
 
       {/* DÜZENLEME MODAL (PENCERESİ) */}
       {isEditModalVisible && (
@@ -631,5 +576,6 @@ const styles = StyleSheet.create({
   resetBtn: { backgroundColor: '#E53E3E', width: '100%', padding: 15, borderRadius: 12, marginTop: 20, alignItems: 'center' },
   resetBtnText: { color: 'white', fontWeight: 'bold' },
   closeBtn: { marginTop: 20 },
-  closeBtnText: { color: '#8A92A6', fontSize: 14 }
+  closeBtnText: { color: '#8A92A6', fontSize: 14 },
+  hintText: { color: '#4B5563', fontSize: 12, textAlign: 'center' }
 });
