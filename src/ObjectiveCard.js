@@ -6,7 +6,7 @@ const IDLE_BACKGROUND = [26, 31, 43]; // #1A1F2B
 const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 // Linear mix between the idle card background and the objective color.
-const mixColor = (hex, amount) => {
+export const mixColor = (hex, amount) => {
   const target = hexToRgb(hex);
   const [r, g, b] = IDLE_BACKGROUND.map((base, i) => Math.round(base + (target[i] - base) * amount));
   return `rgb(${r}, ${g}, ${b})`;

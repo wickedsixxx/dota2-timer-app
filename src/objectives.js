@@ -21,7 +21,7 @@ export const COLORS = {
 // Cyclic objectives. `pregame`: counts down to 0:00 before the horn.
 // `endsAt`: last game second at which the objective still spawns.
 export const OBJECTIVES = {
-  bounty: { key: 'bounty', title: 'Bounty', color: '#F6C945', cycle: 240, firstSpawn: 0, pregame: true, image: ASSETS.bountyRune, sound: ASSETS.bountyRuneSound },
+  bounty: { key: 'bounty', title: 'Bounty Rune', color: '#F6C945', cycle: 240, firstSpawn: 0, pregame: true, image: ASSETS.bountyRune, sound: ASSETS.bountyRuneSound },
   water: { key: 'water', title: 'Water Rune', color: '#4FA8FF', cycle: 120, firstSpawn: 120, endsAt: 240, image: ASSETS.waterRune, sound: ASSETS.waterRuneSound },
   power: { key: 'power', title: 'Power Rune', color: '#B66DFF', cycle: 120, firstSpawn: 360, image: ASSETS.powerUpRunesGif, sound: ASSETS.powerUpRuneSound },
   lotus: { key: 'lotus', title: 'Lotus', color: '#FF7AB6', cycle: 180, firstSpawn: 180, image: ASSETS.healingLotus },
@@ -82,3 +82,16 @@ export const blinkOpacity = (remaining, warnSeconds) => {
   phase += BLINK_FAST_HZ * (elapsed - rampElapsed);
   return 0.5 - 0.5 * Math.cos(2 * Math.PI * phase);
 };
+
+// Entries of the Default Timer checklist. `rune` is the Water -> Power Rune slot.
+export const TIMER_GROUPS = [
+  { id: 'bounty', label: 'Bounty Rune' },
+  { id: 'rune', label: 'Water / Power Rune' },
+  { id: 'lotus', label: 'Lotus' },
+  { id: 'wisdom', label: 'Wisdom' },
+  { id: 'roshan', label: 'Roshan' },
+  { id: 'tormentor', label: 'Tormentor' },
+  { id: 'glyph', label: 'Glyph' },
+];
+
+export const getTimerGroup = (cardKey) => (cardKey === 'water' || cardKey === 'power' ? 'rune' : cardKey);

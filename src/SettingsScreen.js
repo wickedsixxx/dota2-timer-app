@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS = {
   keepAwake: true,
   warnSeconds: 10,
   timerOrder: 'static',
+  heroList: 'specific',
 };
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -89,6 +90,14 @@ export default function SettingsScreen({ settings, onChange, onBack }) {
           value={settings.timerOrder}
           options={[{ value: 'static', label: 'Static' }, { value: 'dynamic', label: 'Dynamic' }]}
           onChange={(timerOrder) => onChange({ timerOrder })}
+        />
+
+        <ChoiceRow
+          label="Hero list"
+          hint="Which heroes can be added on the Default Timer screen"
+          value={settings.heroList}
+          options={[{ value: 'specific', label: 'Specific heroes' }, { value: 'all', label: 'All heroes' }]}
+          onChange={(heroList) => onChange({ heroList })}
         />
 
         <Text style={styles.section}>Warning</Text>

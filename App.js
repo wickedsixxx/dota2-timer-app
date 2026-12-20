@@ -4,7 +4,10 @@ import { createAudioPlayer } from 'expo-audio';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { AppState, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, Modal, Pressable, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import DefaultTimerScreen from './src/DefaultTimerScreen';
+import HeroCard from './src/HeroCard';
+import { HEROES, MAX_HEROES, getHeroCooldown } from './src/heroes';
 import ObjectiveCard from './src/ObjectiveCard';
 import SettingsScreen, { DEFAULT_SETTINGS } from './src/SettingsScreen';
 import {
@@ -22,6 +25,7 @@ import {
   formatTime,
   getDynamicColor,
   getObjectiveState,
+  getTimerGroup,
   isSpawnMoment,
 } from './src/objectives';
 
@@ -29,6 +33,7 @@ const PREPARATION_TIME = -90;
 const TICK_MS = 250;
 const BLINK_FRAME_MS = 50;
 const SETTINGS_KEY = '@settings';
+const VISIBLE_TIMERS_KEY = '@visible_timers';
 const TIMER_ROWS = [
   { start: 0, end: 2, size: 'two' },
   { start: 2, end: 4, size: 'two' },
@@ -47,6 +52,10 @@ export default function App() {
   const [glyphLastUsed, setGlyphLastUsed] = useState(null);
   const [tormentorLastUsed, setTormentorLastUsed] = useState(null);
   const [roshanDiedAt, setRoshanDiedAt] = useState(null);
+  // Which objective cards appear on the Timers screen (persisted).
+  const [visibleTimers, setVisibleTimers] = useState({});
+  // Selected heroes: { id, shown, level, usedAt, agh, octarine }. Session only, never persisted.
+  const [heroEntries, setHeroEntries] = useState([]);
 
   const appState = useRef(AppState.currentState);
   const startTimeRef = useRef(null);
@@ -75,6 +84,8 @@ export default function App() {
         const savedBaseTime = await AsyncStorage.getItem('@base_time');
         const savedIsRunning = await AsyncStorage.getItem('@is_running');
         const savedSettings = await AsyncStorage.getItem(SETTINGS_KEY);
+        const savedVisibleTimers = await AsyncStorage.getItem(VISIBLE_TIMERS_KEY);
+        if (savedVisibleTimers) setVisibleTimers(JSON.parse(savedVisibleTimers));
 
         if (savedSettings) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) });
 
@@ -97,6 +108,29 @@ export default function App() {
     const next = { ...settings, ...patch };
     setSettings(next);
     AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  };
+
+  const toggleTimerVisibility = (groupId) => {
+    const next = { ...visibleTimers, [groupId]: visibleTimers[groupId] === false };
+    setVisibleTimers(next);
+    AsyncStorage.setItem(VISIBLE_TIMERS_KEY, JSON.stringify(next));
+  };
+
+  const updateHero = (id, patch) =>
+    setHeroEntries((entries) => entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)));
+
+  const addHero = (id) =>
+    setHeroEntries((entries) =>
+      entries.length >= MAX_HEROES || entries.some((e) => e.id === id)
+        ? entries
+        : [...entries, { id, shown: true, level: null, usedAt: null, agh: false, octarine: false }],
+    );
+
+  const getHeroRemaining = (entry, t) => {
+    const hero = HEROES.find((h) => h.id === entry.id);
+    if (!hero || entry.usedAt === null) return null;
+    const remaining = getHeroCooldown(hero, entry.level, entry) - (t - entry.usedAt);
+    return remaining > 0 ? remaining : null;
   };
 
   // --- 3. SOUND & HAPTICS ---
@@ -207,6 +241,8 @@ export default function App() {
       ? [...allCards].sort((a, b) => countdownRank(a) - countdownRank(b))
       : allCards;
 
+  const visibleCards = orderedCards.filter((card) => visibleTimers[getTimerGroup(card.key)] !== false);
+
   // --- 6. EVENTS (sounds, haptics) once per game second ---
   const processSecond = (s) => {
     for (const def of SOUND_OBJECTIVES) {
@@ -293,6 +329,7 @@ export default function App() {
     setGlyphLastUsed(null);
     setTormentorLastUsed(null);
     setRoshanDiedAt(null);
+    setHeroEntries([]);
 
     await AsyncStorage.setItem('@is_running', 'false');
     await AsyncStorage.setItem('@base_time', PREPARATION_TIME.toString());
@@ -345,9 +382,9 @@ export default function App() {
             <Ionicons name="timer-outline" size={36} color="white" />
             <Text style={styles.cardLabel}>Timers</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.menuCard, styles.purpleCard]}>
+          <TouchableOpacity style={[styles.menuCard, styles.purpleCard]} onPress={() => setCurrentScreen('defaults')}>
             <MaterialCommunityIcons name="chart-bar" size={36} color="white" />
-            <Text style={styles.cardLabel}>*default timer*</Text>
+            <Text style={styles.cardLabel}>Default Timer</Text>
           </TouchableOpacity>
         </View>
 
@@ -385,11 +422,31 @@ export default function App() {
       </View>
 
       <ScrollView showsVerticalScrollIndicator={false}>
-        {TIMER_ROWS.map((row) => (
-          <View key={row.start} style={[styles.timerRow, row.size === 'two' && styles.centerRow]}>
-            {orderedCards.slice(row.start, row.end).map((c) => renderCard(c, row.size))}
-          </View>
-        ))}
+        {TIMER_ROWS.map((row) => {
+          const rowCards = visibleCards.slice(row.start, row.end);
+          if (rowCards.length === 0) return null;
+          return (
+            <View key={row.start} style={[styles.timerRow, row.size === 'two' && styles.centerRow]}>
+              {rowCards.map((c) => renderCard(c, row.size))}
+            </View>
+          );
+        })}
+        {heroEntries.filter((entry) => entry.shown).map((entry) => {
+          const hero = HEROES.find((h) => h.id === entry.id);
+          if (!hero) return null;
+          return (
+            <HeroCard
+              key={entry.id}
+              hero={hero}
+              entry={entry}
+              remaining={getHeroRemaining(entry, preciseTime)}
+              warnSeconds={settings.warnSeconds}
+              onStartLevel={(level) => updateHero(entry.id, { level, usedAt: gameTime })}
+              onToggleAgh={() => updateHero(entry.id, { agh: !entry.agh })}
+              onToggleOctarine={() => updateHero(entry.id, { octarine: !entry.octarine })}
+            />
+          );
+        })}
         <Text style={styles.hintText}>Roshan: tap when he dies, hold to clear</Text>
         <View style={{ height: 40 }} />
       </ScrollView>
@@ -446,14 +503,33 @@ export default function App() {
       {currentScreen === 'menu' && menuContent}
       {currentScreen === 'timers' && timerContent}
       {currentScreen === 'about' && aboutContent}
+      {currentScreen === 'defaults' && (
+        <DefaultTimerScreen
+          heroList={settings.heroList}
+          visibleTimers={visibleTimers}
+          onToggleTimer={toggleTimerVisibility}
+          heroEntries={heroEntries}
+          onAddHero={addHero}
+          onToggleHero={(id) => updateHero(id, { shown: !heroEntries.find((e) => e.id === id).shown })}
+          onRemoveHero={(id) => setHeroEntries((entries) => entries.filter((e) => e.id !== id))}
+          onBack={() => setCurrentScreen('menu')}
+        />
+      )}
       {currentScreen === 'settings' && (
         <SettingsScreen settings={settings} onChange={changeSettings} onBack={() => setCurrentScreen('menu')} />
       )}
 
       {/* DÜZENLEME MODAL (PENCERESİ) */}
-      {isEditModalVisible && (
-        <View style={styles.editOverlay}>
-          <View style={styles.editCard}>
+      {/* Closes on a tap outside the card and on the Android back button. */}
+      <Modal
+        visible={isEditModalVisible}
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => setEditModalVisible(false)}
+      >
+        <Pressable style={styles.editOverlay} onPress={() => setEditModalVisible(false)}>
+          {/* Inner Pressable swallows taps so only the dim backdrop closes the popup. */}
+          <Pressable style={styles.editCard} onPress={() => {}}>
             <Text style={styles.editTitle}>Change Timer</Text>
 
             <View style={styles.editRow}>
@@ -475,13 +551,9 @@ export default function App() {
             <TouchableOpacity style={styles.resetBtn} onPress={resetTimer}>
               <Text style={styles.resetBtnText}>Reset</Text>
             </TouchableOpacity>
-
-            <TouchableOpacity style={styles.closeBtn} onPress={() => setEditModalVisible(false)}>
-              <Text style={styles.closeBtnText}>Back</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -575,7 +647,5 @@ const styles = StyleSheet.create({
   editBtnText: { color: 'white', fontWeight: '600' },
   resetBtn: { backgroundColor: '#E53E3E', width: '100%', padding: 15, borderRadius: 12, marginTop: 20, alignItems: 'center' },
   resetBtnText: { color: 'white', fontWeight: 'bold' },
-  closeBtn: { marginTop: 20 },
-  closeBtnText: { color: '#8A92A6', fontSize: 14 },
   hintText: { color: '#4B5563', fontSize: 12, textAlign: 'center' }
 });
